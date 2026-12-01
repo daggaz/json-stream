@@ -16,7 +16,11 @@ class IterableStream(io.RawIOBase):
         try:
             # Wrap `buffer: WriteableBuffer` in memoryview to ensure len() and slicing
             mv = memoryview(buffer)
-            chunk = self.remainder or self._normalize_chunk(next(self.iterator))
+            if len(mv) == 0:
+                return 0
+            chunk = self.remainder
+            while not chunk:
+                chunk = self._normalize_chunk(next(self.iterator))
             length = min(len(mv), len(chunk))
             mv[:length], self.remainder = chunk[:length], chunk[length:]
             return length
