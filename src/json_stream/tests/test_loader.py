@@ -156,6 +156,50 @@ class TestLoader(JSONLoadTestCase):
         with self.assertRaises(IndexError):
             _ = data[-4]
 
+    def test_load_list_slice_persistent(self):
+        expected = [0, 1, 2, 3, 4]
+        json_str = json.dumps(expected)
+        bounds = (None, -7, -5, -3, -1, 0, 1, 2, 4, 5, 7)
+        for start in bounds:
+            for stop in bounds:
+                for step in (None, 1, 2, -1, -2):
+                    s = slice(start, stop, step)
+                    for already_read in range(len(expected) + 1):
+                        with self.subTest(slice=s, already_read=already_read):
+                            data = load(StringIO(json_str), persistent=True)
+                            if already_read:
+                                _ = data[already_read - 1]
+                            self.assertEqual(data[s], expected[s])
+                            # the rest of the list is still there
+                            self.assertEqual(list(data), expected)
+
+    def test_load_list_slice_persistent_reads_lazily(self):
+        data = load(StringIO('[0, 1, 2, 3, 4]'), persistent=True)
+        self.assertEqual(data[:2], [0, 1])
+        self.assertEqual(data[3:0:-1], [3, 2, 1])
+        self.assertTrue(data.streaming)
+        self.assertEqual(data[1:], [1, 2, 3, 4])
+        self.assertFalse(data.streaming)
+
+    def test_load_list_slice_persistent_zero_step(self):
+        data = load(StringIO('[0, 1, 2]'), persistent=True)
+        with self.assertRaises(ValueError):
+            _ = data[::0]
+        self.assertEqual(list(data), [0, 1, 2])
+
+    def test_load_list_negative_index_and_slice_transient(self):
+        json_str = '[1, true, ""]'
+        for key in (-1, slice(1, None), slice(None, 2)):
+            for already_read in (False, True):
+                with self.subTest(key=key, already_read=already_read):
+                    data = load(StringIO(json_str), persistent=False)
+                    if already_read:
+                        self.assertEqual(data[0], 1)
+                    with self.assertRaises(TransientAccessException):
+                        _ = data[key]
+                    # the stream was not consumed
+                    self.assertEqual(data[2], "")
+
     def test_load_list_get_transient(self):
         json_str = '[1, true, ""]'
 

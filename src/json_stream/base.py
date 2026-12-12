@@ -185,7 +185,29 @@ class PersistentStreamingJSONList(PersistentStreamingJSONBase, StreamingJSONList
                 return v
         raise IndexError(f"Index {i} out of range")
 
+    def _read_to_length(self, n):
+        # read items until at least n are stored, or the list ends
+        if len(self._data) < n:
+            for _ in self._iter_items():
+                if len(self._data) >= n:
+                    return
+
+    def _read_for_slice(self, s: slice):
+        step = 1 if s.step is None else s.step
+        if step == 0:
+            return  # list slicing raises ValueError
+        # the bound furthest into the list: stop going forwards, start going backwards
+        far = s.stop if step > 0 else s.start
+        if far is None or (s.start is not None and s.start < 0) or (s.stop is not None and s.stop < 0):
+            # depends on the list's length
+            self.read_all()
+        else:
+            self._read_to_length(far if step > 0 else far + 1)
+
     def __getitem__(self, k) -> Any:
+        if isinstance(k, slice):
+            self._read_for_slice(k)
+            return self._data[k]
         if isinstance(k, int) and k < 0:
             self.read_all()
             return self._data[k]
@@ -208,6 +230,12 @@ class TransientStreamingJSONList(TransientStreamingJSONBase, StreamingJSONList):
         return item
 
     def _find_item(self, i):
+        if isinstance(i, slice):
+            raise TransientAccessException(
+                "Cannot slice a transient list: use persistent=True, or itertools.islice() to iterate")
+        if isinstance(i, int) and i < 0:
+            raise TransientAccessException(
+                f"Cannot use negative index {i} on a transient list: use persistent=True")
         if self._index > i:
             raise TransientAccessException(f"Index {i} already passed in this stream")
         for v in iter(self._iter_items()):
