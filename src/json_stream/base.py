@@ -1,6 +1,6 @@
 import copy
 from collections import OrderedDict, deque
-from itertools import chain
+from itertools import islice
 from typing import Optional, Iterator, Any, Mapping, Sequence
 
 from json_stream.tokenizer import TokenType
@@ -95,8 +95,33 @@ class PersistentStreamingJSONBase(StreamingJSONBase):
         self._persistent_children = False
         return self
 
-    def __iter__(self):
-        return chain(self._data, self._get__iter__())
+    def _stored_from(self, start):
+        raise NotImplementedError()  # pragma: no cover
+
+    def _iter_all(self):
+        data = self._data
+        load = self._load_item
+        seen = 0
+        while True:
+            while seen < len(data):
+                stored = self._stored_from(seen)
+                seen += len(stored)
+                yield from stored
+            if not self.streaming:
+                return
+            # nothing new is stored, so read the next item (_iter_items() inlined for speed)
+            child = self._child
+            if child is not None:
+                deque(child._iter_items(), maxlen=0)
+                self._child = None
+            try:
+                item = load()
+            except StopIteration:
+                if self.streaming:
+                    raise ValueError(self.INCOMPLETE_ERROR)
+                return
+            seen = len(data)
+            yield item
 
     def __len__(self) -> int:
         self.read_all()
@@ -171,6 +196,12 @@ class StreamingJSONList(StreamingJSONBase):
 class PersistentStreamingJSONList(PersistentStreamingJSONBase, StreamingJSONList):
     def _init_persistent_data(self):
         return []
+
+    def _stored_from(self, start):
+        return self._data[start:]
+
+    def __iter__(self):
+        return self._iter_all() if self.streaming else iter(self._data)
 
     def _load_item(self):
         item = super()._load_item()
@@ -281,19 +312,28 @@ class PersistentStreamingJSONObject(PersistentStreamingJSONBase, StreamingJSONOb
     def _init_persistent_data(self):
         return OrderedDict()
 
+    def _stored_from(self, start):
+        # walk back from the end, so this only costs as much as the number of new items
+        stored = list(islice(reversed(self._data.items()), len(self._data) - start))
+        stored.reverse()
+        return stored
+
+    def __iter__(self):
+        return self.keys()
+
     def _load_item(self):
         k, v = super()._load_item()
         self._data[k] = v
         return k, v
 
     def items(self):
-        return chain(self._data.items(), self._iter_items())
+        return self._iter_all() if self.streaming else iter(self._data.items())
 
     def keys(self):
-        return chain(self._data.keys(), (k for k, v in self._iter_items()))
+        return (k for k, v in self._iter_all()) if self.streaming else iter(self._data.keys())
 
     def values(self):
-        return chain(self._data.values(), (v for k, v in self._iter_items()))
+        return (v for k, v in self._iter_all()) if self.streaming else iter(self._data.values())
 
     def __getitem__(self, k) -> Any:
         try:
