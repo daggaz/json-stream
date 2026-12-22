@@ -109,6 +109,94 @@ class TestLoader(JSONLoadTestCase):
         with self.assertRaises(TransientAccessException):
             _ = data['a']  # stream was exhausted in search for 'd'
 
+    def _persistent_views(self):
+        obj = {"a": 1, "b": 2, "c": 3, "d": 4}
+        items = [10, 20, 30, 40]
+        yield 'list', json.dumps(items), iter, items, 2
+        yield 'object', json.dumps(obj), iter, list(obj), 'c'
+        yield 'keys', json.dumps(obj), lambda data: data.keys(), list(obj.keys()), 'c'
+        yield 'values', json.dumps(obj), lambda data: data.values(), list(obj.values()), 'c'
+        yield 'items', json.dumps(obj), lambda data: data.items(), list(obj.items()), 'c'
+
+    def test_persistent_iteration_while_reading_ahead(self):
+        for name, json_str, view, expected, key in self._persistent_views():
+            for reader, read in (
+                ('get', lambda data: data[key]),
+                ('len', len),
+                ('read_all', lambda data: data.read_all()),
+            ):
+                for start in range(len(expected)):
+                    with self.subTest(view=name, reader=reader, start=start):
+                        data = load(StringIO(json_str), persistent=True)
+                        result = []
+                        for i, item in enumerate(view(data)):
+                            result.append(item)
+                            if i == start:
+                                read(data)
+                        self.assertListEqual(result, expected)
+
+    def test_persistent_iteration_after_partial_read(self):
+        for name, json_str, view, expected, key in self._persistent_views():
+            with self.subTest(view=name):
+                data = load(StringIO(json_str), persistent=True)
+                _ = data[key]
+                result = []
+                for item in view(data):
+                    result.append(item)
+                    len(data)
+                self.assertListEqual(result, expected)
+
+    def test_persistent_iteration_missing_key(self):
+        data = load(StringIO('{"a": 1, "b": 2, "c": 3}'), persistent=True)
+        self.assertListEqual([(k, data.get('x')) for k in data], [('a', None), ('b', None), ('c', None)])
+
+    def test_persistent_iteration_two_loops(self):
+        for name, json_str, view, expected, _ in self._persistent_views():
+            with self.subTest(view=name, loops='nested'):
+                data = load(StringIO(json_str), persistent=True)
+                self.assertListEqual(
+                    [(x, y) for x in view(data) for y in view(data)],
+                    [(x, y) for x in expected for y in expected],
+                )
+            with self.subTest(view=name, loops='side by side'):
+                data = load(StringIO(json_str), persistent=True)
+                self.assertListEqual(list(zip(view(data), view(data))), list(zip(expected, expected)))
+
+    def test_persistent_iteration_restarts_after_break(self):
+        for name, json_str, view, expected, _ in self._persistent_views():
+            with self.subTest(view=name):
+                data = load(StringIO(json_str), persistent=True)
+                abandoned = view(data)
+                self.assertEqual(next(abandoned), expected[0])
+                self.assertEqual(next(abandoned), expected[1])
+                self.assertTrue(data.streaming)
+                self.assertListEqual(list(view(data)), expected)
+                self.assertListEqual(list(view(data)), expected)
+                self.assertListEqual(list(abandoned), expected[2:])
+
+    def test_persistent_iteration_nested_children(self):
+        obj = {"x": [1, 2, 3], "y": [{"a": 1, "b": 2}, {"a": 3, "b": 4}], "z": []}
+        data = load(StringIO(json.dumps(obj)), persistent=True)
+        result = {}
+        for key, children in data.items():
+            result[key] = []
+            for child in children:
+                len(children)
+                len(data)
+                result[key].append(to_standard_types(child))
+        self.assertDictEqual(result, obj)
+
+    def test_persistent_iteration_truncated(self):
+        for json_str, first, message in (
+            ('[1, 2', 1, "Unterminated list at end of file"),
+            ('{"a": 1, "b": 2', 'a', "Unterminated object at end of file"),
+        ):
+            with self.subTest(json=json_str):
+                iterator = iter(load(StringIO(json_str), persistent=True))
+                self.assertEqual(next(iterator), first)
+                with self.assertRaisesRegex(ValueError, message):
+                    list(iterator)
+
     def test_load_empty_list(self):
         obj = []
         self._test_list(obj, persistent=True)
